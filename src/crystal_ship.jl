@@ -63,7 +63,7 @@ function serverRun(f::Function, sock::TCPSocket, args::Vector{String})
     push!(ARGS, args...)
 
     return_value = nothing
-    t = Threads.@spawn redirect_stdio(; stdout=sock, stderr=sock, stdin=devnull) do
+    t = Threads.@spawn :interactive redirect_stdio(; stdout=sock, stderr=sock, stdin=devnull) do
         return_value = try
             f()
         catch err
