@@ -62,17 +62,22 @@ function serverRun(f::Function, sock::TCPSocket, args::Vector{String})
     empty!(ARGS)
     push!(ARGS, args...)
 
-    original_stdout = stdout
-    c = iocapture(f, sock; color = true)
-    print(sock, c.output)
-    if c.error
-        write_error(sock, c.value, c.backtrace)
-        print(sock, token_return_value)
-        print(sock, repr(string(c.value)))
-    else
-        print(sock, token_return_value)
-        print(sock, c.value)
+    return_value = nothing
+    t = Threads.@spawn redirect_stdio(; stdout=sock, stderr=sock, stdin=devnull) do
+        return_value = try
+            f()
+        catch err
+            repr(string(err))
+        end
     end
+    if VERSION >= v"1.12"
+        wait(t; throw=false)
+    else
+        wait(t)
+    end
+    @assert !istaskfailed(t)
+    print(sock, token_return_value)
+    print(sock, return_value)
     println(sock, token_end)
 end
 
