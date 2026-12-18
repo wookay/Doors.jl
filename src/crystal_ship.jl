@@ -62,8 +62,22 @@ function serverRun(f::Function, sock::TCPSocket, args::Vector{String})
     empty!(ARGS)
     push!(ARGS, args...)
 
+    default_stdout = Base.stdout
+    default_stderr = Base.stderr
+    color::Bool = get(default_stdout, :color, false)
+
+    # from IOCapture.jl/src/IOCapture.jl  function capture
+    # Redirect both the `stdout` and `stderr` streams to a single `Pipe` object.
+    pipe = Pipe()
+    Base.link_pipe!(pipe; reader_supports_async = true, writer_supports_async = true)
+    pipe_ioc = IOContext(pipe.in, :color => color)
+
+    buffer_redirect_task = @async begin
+        write(sock, pipe)
+    end
+
     return_value = nothing
-    t = Threads.@spawn :interactive redirect_stdio(; stdout=sock, stderr=sock, stdin=devnull) do
+    t = Threads.@spawn :interactive redirect_stdio(; stdout=pipe_ioc, stderr=pipe_ioc, stdin=devnull) do
         return_value = try
             f()
         catch err
@@ -75,7 +89,14 @@ function serverRun(f::Function, sock::TCPSocket, args::Vector{String})
     else
         wait(t)
     end
-    @assert !istaskfailed(t)
+    # @assert !istaskfailed(t)
+
+    redirect_stdout(default_stdout)
+    redirect_stderr(default_stderr)
+    close(pipe_ioc)
+    wait(buffer_redirect_task)
+    close(pipe)
+
     print(sock, token_return_value)
     print(sock, return_value)
     println(sock, token_end)
@@ -116,7 +137,13 @@ function async_process(sock::TCPSocket, into::Module)
         end
     catch ex
         if ex isa ShutdownException
+        elseif ex isa TaskFailedException
+            serverReplyError(sock, ex)
         else
+            # IOError: write: broken pipe (EPIPE)
+
+            # SystemError: dup: Bad file descriptor
+
             @info :async_process ex
             serverReplyError(sock, ex)
         end
