@@ -11,7 +11,7 @@ using Doors
 import Jive: showable_stackframe
 function showable_stackframe(frame::Base.StackTraces.StackFrame)::Bool
     TestExt = Base.get_extension(Jive, :TestExt)
-    HIDE_STACKFRAME_IN_MODULES = Set([Doors, Jive, TestExt, Test, Base.Filesystem, Base.CoreLogging])
+    HIDE_STACKFRAME_IN_MODULES = Set([Jive, TestExt, Test, Base.Filesystem, Base.CoreLogging])
     if Base.parentmodule(frame) in HIDE_STACKFRAME_IN_MODULES
         return false
     else
@@ -25,8 +25,6 @@ function showable_stackframe(frame::Base.StackTraces.StackFrame)::Bool
             for suffix in target_macro_expansions
                 endswith(frame_file, suffix) && return false
             end
-        elseif frame.inlined && frame.func === :serverRun && endswith(frame_file, "/src/crystal_ship.jl") # Doors
-            return false
         elseif frame.inlined && frame.func === :include_test_file && endswith(frame_file, "/src/runtests.jl") # Jive
             return false
         elseif frame.inlined && frame.func === :Fix && endswith(frame_file, "./operators.jl")

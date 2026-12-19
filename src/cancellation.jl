@@ -46,14 +46,23 @@ struct Cancellable
    src::CancellationTokenSource
 end
 
-function cancellable_async(f)::Cancellable
-    src = CancellationTokenSource()
+function cancellable_spawn(f, cancel_src::CancellationTokenSource)::Cancellable
     if support_cancellation
-        t = Base.ScopedValues.with(() -> @async(f()), Base.CANCEL_TOKEN => CancellationToken(src))
-        return Cancellable(t, src)
+        t = Base.ScopedValues.with(() -> Threads.@spawn(:interactive, f()), Base.CANCEL_TOKEN => CancellationToken(cancel_src))
+        return Cancellable(t, cancel_src)
+    else
+        t = Threads.@spawn(:interactive, f())
+        return Cancellable(t, cancel_src)
+    end
+end
+
+function cancellable_async(f, cancel_src::CancellationTokenSource)::Cancellable
+    if support_cancellation
+        t = Base.ScopedValues.with(() -> @async(f()), Base.CANCEL_TOKEN => CancellationToken(cancel_src))
+        return Cancellable(t, cancel_src)
     else
         t = @async(f())
-        return Cancellable(t, src)
+        return Cancellable(t, cancel_src)
     end
 end
 

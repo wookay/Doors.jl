@@ -45,26 +45,24 @@ function check_revise(into::Module)
     end
 end
 
-function serverRun(::typeof(Base.eval), into::Module, expr_str::String, sock::TCPSocket, args::Vector{String})
+function serverRun(::typeof(Base.eval), into::Module, expr_str::String, cancel_src::CancellationTokenSource, sock::TCPSocket, args::Vector{String})
     expr = Meta.parse(expr_str)
     @noinline f() = Base.eval(into, expr)
-    serverRun(f, sock, args)
+    serverRun(f, cancel_src, sock, args)
 end
 
-function serverRun(::typeof(Base.include), into::Module, filepath::String, sock::TCPSocket, args::Vector{String})
+function serverRun(::typeof(Base.include), into::Module, filepath::String, cancel_src::CancellationTokenSource, sock::TCPSocket, args::Vector{String})
     check_revise(into)
 
     @noinline f() = Base.include(into, filepath)
-    serverRun(f, sock, args)
+    serverRun(f, cancel_src, sock, args)
 end
 
-function serverRun(f::Function, sock::TCPSocket, args::Vector{String})
+function serverRun(f::Function, cancel_src::CancellationTokenSource, sock::TCPSocket, args::Vector{String})
     empty!(ARGS)
     push!(ARGS, args...)
 
-    default_stdout = Base.stdout
-    default_stderr = Base.stderr
-    color::Bool = get(default_stdout, :color, false)
+    color::Bool = get(Base.stdout, :color, false)
 
     # from IOCapture.jl/src/IOCapture.jl  function capture
     # Redirect both the `stdout` and `stderr` streams to a single `Pipe` object.
@@ -77,22 +75,21 @@ function serverRun(f::Function, sock::TCPSocket, args::Vector{String})
     end
 
     return_value = nothing
-    t = Threads.@spawn :interactive redirect_stdio(; stdout=pipe_ioc, stderr=pipe_ioc, stdin=devnull) do
-        return_value = try
-            f()
-        catch err
-            repr(string(err))
+    cancellable_t = cancellable_spawn(cancel_src) do
+        redirect_stdio(; stdout=pipe_ioc, stderr=pipe_ioc, stdin=devnull) do
+            return_value = try
+                f()
+            catch err
+                repr(string(err))
+            end
         end
     end
     if VERSION >= v"1.12"
-        wait(t; throw=false)
+        wait(cancellable_t.task; throw=false)
     else
-        wait(t)
+        wait(cancellable_t.task)
     end
-    # @assert !istaskfailed(t)
 
-    redirect_stdout(default_stdout)
-    redirect_stderr(default_stderr)
     close(pipe_ioc)
     wait(buffer_redirect_task)
     close(pipe)
@@ -118,33 +115,36 @@ function write_error(io::IO, ex, bt::Vector{Union{Ptr{Nothing}, Base.Interpreter
 end
 
 function async_process(sock::TCPSocket, into::Module)
+    cancel_src = CancellationTokenSource()
     try
         mode::String = readline(sock)
         if mode == token_runexpr
             expr_str::String = readuntil(sock, token_end)
-            serverRun(Base.eval, into, expr_str, sock, String[])
+            serverRun(Base.eval, into, expr_str, cancel_src, sock, String[])
         elseif mode == token_runfile
             dir = readline(sock)
             filepath = readline(sock)
             args = Base.eval(Meta.parse(readline(sock)))
             rest::String = readuntil(sock, token_end)
             Base.PROGRAM_FILE = basename(filepath)
-            @noinline do_serverRun() = serverRun(Base.include, into, filepath, sock, args)
+            @noinline do_serverRun() = serverRun(Base.include, into, filepath, cancel_src, sock, args)
             cd(do_serverRun, dir)
         else
             ex = ArgumentError(mode)
             serverReplyError(sock, ex)
         end
     catch ex
+        cancel!(cancel_src)
         if ex isa ShutdownException
-        elseif ex isa TaskFailedException
-            serverReplyError(sock, ex)
         else
-            # IOError: write: broken pipe (EPIPE)
-
-            # SystemError: dup: Bad file descriptor
-
-            @info :async_process ex
+            if ex isa TaskFailedException ||
+               ex isa IOError # IOError: write: broken pipe (EPIPE)
+            else
+                # SystemError: dup: Bad file descriptor
+                @info :async_process
+                bt = backtrace()
+                showerror(Base.stdout, ex, bt; backtrace=true)
+            end
             serverReplyError(sock, ex)
         end
     end
@@ -160,10 +160,11 @@ end
 ### App
 function create_app(; port::Union{typeof(any), Integer} = PORT, into::Module)::App
     app = App(; into)
-    cancel = cancellable_async() do
+    cancel_src = CancellationTokenSource()
+    cancellable_t = cancellable_async(cancel_src) do
         runloop(app, port)
     end
-    app.runloop_cancellable = cancel
+    app.runloop_cancellable = cancellable_t
     app
 end
 
