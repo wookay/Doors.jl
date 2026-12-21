@@ -58,17 +58,17 @@ function serverRun(::typeof(Base.include), into::Module, filepath::String, cance
     serverRun(f, cancel_src, sock, args)
 end
 
+const have_color = get(Base.stdout, :color, false)::Bool
+
 function serverRun(f::Function, cancel_src::CancellationTokenSource, sock::TCPSocket, args::Vector{String})
     empty!(ARGS)
     push!(ARGS, args...)
-
-    color::Bool = get(Base.stdout, :color, false)
 
     # from IOCapture.jl/src/IOCapture.jl  function capture
     # Redirect both the `stdout` and `stderr` streams to a single `Pipe` object.
     pipe = Pipe()
     Base.link_pipe!(pipe; reader_supports_async = true, writer_supports_async = true)
-    pipe_ioc = IOContext(pipe.in, :color => color)
+    pipe_ioc = IOContext(pipe.in, :color => have_color)
 
     buffer_redirect_task = @async begin
         write(sock, pipe)
@@ -108,7 +108,7 @@ function serverReplyError(sock::TCPSocket, ex)
 end
 
 function write_error(io::IO, ex, bt::Vector{Union{Ptr{Nothing}, Base.InterpreterIP}})
-    io_context = IOContext(io, :color => true)
+    io_context = IOContext(io, :color => have_color)
     printstyled(io_context, "ERROR: ", color = :red)
     showerror(io_context, ex, bt; backtrace=true)
     println(io)
@@ -217,8 +217,8 @@ end
 highlight(expr_str::String) = expr_str
 
 function request_runexpr(sock::TCPSocket, expr_str::String)
-    printstyled(stdout, "julia> ", color = :light_green)
-    println(stdout, highlight(expr_str))
+    printstyled(Base.stdout, "julia> ", color = :light_green)
+    println(Base.stdout, highlight(expr_str))
 
     println(sock, token_runexpr)
     print(sock, expr_str)
@@ -239,14 +239,14 @@ function conn_and_req(
         str = String(bytes)
         if occursin(token_return_value, str)
             (out, rest) = split(str, token_return_value)
-            print(stdout, out)
+            print(Base.stdout, out)
             pre_buf = rest
             break
         elseif occursin(token_end, str)
             pre_buf = str
             break
         else
-            print(stdout, str)
+            print(Base.stdout, str)
         end
     end
     if occursin(token_end, pre_buf)
